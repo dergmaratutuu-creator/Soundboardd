@@ -1,1 +1,280 @@
-placeholder
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Soundboard</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;padding:24px;background:#232048;color:#f4f1ff;font:16px "Trebuchet MS",system-ui,sans-serif}
+main{max-width:760px;margin:auto}
+h1{margin:0 0 16px}
+.bar{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-bottom:20px}
+label{display:grid;gap:4px;font-size:14px}
+select,button,.file{font:inherit;color:inherit;background:#3a3570;border:0;border-radius:8px;padding:9px 12px;max-width:100%;cursor:pointer}
+#pads{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px}
+.pad{position:relative;height:120px;border-radius:18px;background:var(--c);color:#17142f;font-weight:700;font-size:18px;box-shadow:0 8px 0 #0006;overflow-wrap:anywhere}
+.pad.on,.pad:active{transform:translateY(6px);box-shadow:0 2px 0 #0006}
+.pad small{position:absolute;top:8px;left:12px}
+.pad b{position:absolute;top:4px;right:10px;font-size:22px}
+#msg{min-height:1.4em;color:#ffd166}
+input[type=file]{display:none}
+input:not([type]),input[type=number]{font:inherit;padding:8px;border-radius:8px;border:0}
+input[type=text],#q,dialog input:not([type=range],[type=checkbox],[type=color]){font:inherit;padding:8px;border-radius:8px;border:0}
+dialog{background:#2d295c;color:inherit;border:0;border-radius:16px}
+dialog form{display:grid;gap:10px}
+.editing .pad{outline:3px dashed #fff;cursor:grab}
+.pad em{display:block;font-size:30px;font-style:normal}
+label:has(#out),label:has(#mon),label:has(#vol),label:has(#eVol),label:has(#eKey),#find,.pad small{display:none}
+body{padding:max(12px,env(safe-area-inset-top)) 12px 24px}
+#pads{grid-template-columns:repeat(2,1fr);gap:12px}
+.pad{touch-action:manipulation;-webkit-user-select:none;user-select:none}
+input,select,dialog input{font-size:16px!important;max-width:100%}
+.bar label{flex:1 1 140px}
+</style>
+</head>
+<body>
+<main>
+<h1>Soundboard</h1>
+<div class="bar">
+<label>Ausgabe für Discord<select id="out"><option value="">Standard</option></select></label>
+<label>Zum Mithören<select id="mon"><option value="off">Aus</option></select></label>
+<button id="find">Geräte laden</button>
+<label>Lautstärke<input id="vol" type="range" min="0" max="1" step="0.05" value="0.7"></label>
+<button id="stop">Alles stoppen (Esc)</button>
+<button id="rnd">Zufall</button>
+<button id="edit" aria-pressed="false">Bearbeiten</button>
+<label class="file">Eigene Sounds hinzufügen<input id="add" type="file" accept="audio/*" multiple></label>
+</div>
+<form class="bar" id="yt">
+<label>YouTube-Link<input id="url" required></label>
+<label>Name<input id="name" required></label>
+<label>Start (Sekunde)<input id="from" type="number" min="0" value="0"></label>
+<label>Dauer (Sekunden, leer = alles)<input id="len" type="number" min="1"></label>
+<button>YouTube-Sound hinzufügen</button>
+</form>
+<div class="bar">
+<label>Suche<input id="q"></label>
+<label>Kategorie<select id="cat"></select></label>
+<button id="exp">YouTube-Liste sichern</button>
+<label class="file">Liste importieren<input id="imp" type="file" accept=".json"></label>
+</div>
+<p id="msg" role="status"></p>
+<div id="pads"></div>
+<div style="margin-top:24px"><div id="player"></div></div>
+</main>
+<dialog id="dlg"><form method="dialog">
+<label>Name<input id="eName" required></label>
+<label>Emoji<input id="eEmoji" maxlength="8"></label>
+<label>Farbe<input id="eColor" type="color"></label>
+<label>Kategorie<input id="eCat"></label>
+<label>Taste (Feld anklicken, Taste drücken, Entf löscht)<input id="eKey" readonly></label>
+<label>Lautstärke<input id="eVol" type="range" min="0" max="1" step="0.05"></label>
+<label><span><input id="eLoop" type="checkbox"> Dauerschleife</span></label>
+<button value="ok">Speichern</button>
+<button value="up">Nach vorne schieben</button>
+<button value="del" id="eDel" formnovalidate>Sound löschen</button>
+<button value="" formnovalidate>Abbrechen</button>
+</form></dialog>
+<script>
+const $=id=>document.getElementById(id), colors=['#ff7a9c','#ffd166','#6ee7b7','#7dd3fc','#c4a7ff','#ffab6b'];
+const playing=new Set(); let sounds=[], db;
+const say=t=>$('msg').textContent=t;
+
+// Eingebaute Töne als WAV erzeugen
+function wav(sec,fn){
+  const r=22050,n=r*sec|0,v=new DataView(new ArrayBuffer(44+n*2));
+  const s=(o,t)=>[...t].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt()));
+  s(0,'RIFF');v.setUint32(4,36+n*2,true);s(8,'WAVEfmt ');v.setUint32(16,16,true);
+  v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,r,true);v.setUint32(28,r*2,true);
+  v.setUint16(32,2,true);v.setUint16(34,16,true);s(36,'data');v.setUint32(40,n*2,true);
+  for(let i=0;i<n;i++){const t=i/r,fade=Math.min(1,(sec-t)*20,t*200);
+    v.setInt16(44+i*2,Math.max(-1,Math.min(1,fn(t)))*fade*22000,true);}
+  return URL.createObjectURL(new Blob([v],{type:'audio/wav'}));
+}
+const sin=(f,t)=>Math.sin(2*Math.PI*f*t), saw=(f,t)=>2*(f*t%1)-1, seq=(a,t,d)=>a[Math.min(a.length-1,t/d|0)];
+const builtin=[
+ ['Tröte',1.2,t=>(saw(440,t)+saw(554,t)+saw(659,t))/3],
+ ['Ding',1.2,t=>(sin(1320,t)+sin(1980,t)/2)*Math.exp(-4*t)],
+ ['Falsch',.7,t=>Math.sign(sin(110,t))*.6],
+ ['Tada',1,t=>t<.2?saw(523,t)*.7:(saw(523,t)+saw(659,t)+saw(784,t))/3],
+ ['Traurig',1.8,t=>saw(seq([294,277,262,247],t,.4),t)*.6],
+ ['Ba-dum-tss',1.1,t=>t<.4?sin(t<.2?150:110,t)*Math.exp(-15*(t%.2)):t>.5?(Math.random()*2-1)*Math.exp(-6*(t-.5)):0],
+ ['Münze',.6,t=>Math.sign(sin(t<.1?988:1319,t))*.4*Math.exp(-3*t)],
+ ['Laser',.5,t=>sin(1500-1300*t,t)]
+];
+
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
+const keep=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){say('Speichern hat nicht geklappt.')}};
+let meta=load('meta',{}), order=load('order',[]), editing=false, cur=null, loop=null, dragged=null;
+const m=s=>meta[s.uid]??={};
+const nameOf=s=>m(s).name||s.name;
+const keyOf=(s,i)=>{const k=m(s).key;if(k!==undefined)return k;const d=String(i+1);
+  return i<9&&!Object.values(meta).some(x=>x.key===d)?d:''};
+const saveYT=()=>keep('yt',sounds.filter(s=>s.v).map(({v,name,from,len,uid})=>({v,name,from,len,uid})));
+const sort=()=>{const pos=s=>{const i=order.indexOf(s.uid);return i<0?1e9:i};sounds.sort((a,b)=>pos(a)-pos(b))};
+const unmark=()=>document.querySelectorAll('.on').forEach(e=>e.classList.remove('on'));
+const mark=s=>document.querySelector(`[data-uid="${CSS.escape(s.uid)}"]`)?.classList.add('on');
+
+function play(s){
+  const vol=$('vol').value*(m(s).vol??1);
+  if(s.v){
+    if(!ready)return say('YouTube lädt noch. Klicke gleich nochmal.');
+    stop();mark(s);yt.setVolume(vol*100);
+    const o={videoId:s.v,startSeconds:s.from};if(s.len)o.endSeconds=s.from+s.len;
+    loop=m(s).loop?o:null;yt.loadVideoById(o);return;
+  }
+  const targets=[$('out').value];
+  if($('mon').value!=='off'&&$('mon').value!==targets[0])targets.push($('mon').value);
+  targets.forEach(async id=>{
+    const pool=(s.pool??={})[id]??=[];
+    let a=pool.find(x=>!playing.has(x));
+    if(!a){a=new Audio(s.url);a.preload='auto';pool.push(a)}else a.currentTime=0;
+    a.volume=vol;a.loop=!!m(s).loop;playing.add(a);
+    a.onended=()=>{playing.delete(a);if(!playing.size)unmark()};
+    try{if(id&&a.setSinkId&&a.sinkId!==id)await a.setSinkId(id);if(playing.has(a)){await a.play();mark(s)}}
+    catch(e){playing.delete(a);say('Konnte nicht abspielen. Prüfe Datei und Ausgabegerät.')}
+  });
+}
+function stop(){loop=null;if(ready)yt.stopVideo();playing.forEach(a=>a.pause());playing.clear();unmark()}
+
+const visible=()=>sounds.filter(s=>nameOf(s).toLowerCase().includes($('q').value.toLowerCase())
+  &&(!$('cat').value||m(s).cat===$('cat').value));
+function render(){
+  sort();
+  const cats=[...new Set(sounds.map(s=>m(s).cat).filter(Boolean))], old=$('cat').value;
+  $('cat').replaceChildren(new Option('Alle',''),...cats.map(c=>new Option(c,c)));
+  $('cat').value=cats.includes(old)?old:'';
+  $('pads').classList.toggle('editing',editing);
+  $('pads').replaceChildren(...visible().map(s=>{
+    const i=sounds.indexOf(s), b=document.createElement('button');
+    b.className='pad';b.dataset.uid=s.uid;b.style.setProperty('--c',m(s).color||colors[i%6]);
+    const e=document.createElement('em');e.textContent=m(s).emoji||'';
+    const k=document.createElement('small');k.textContent=keyOf(s,i).toUpperCase();
+    b.append(k,e,nameOf(s));
+    b.onclick=()=>editing?open_(s):play(s);
+    b.draggable=editing;
+    b.ondragstart=ev=>{dragged=s;ev.dataTransfer.setData('text',s.uid)};
+    b.ondragover=ev=>{if(editing)ev.preventDefault()};
+    b.ondrop=ev=>{ev.preventDefault();if(!dragged||dragged===s)return;
+      const to=sounds.indexOf(s);sounds.splice(sounds.indexOf(dragged),1);sounds.splice(to,0,dragged);
+      order=sounds.map(x=>x.uid);keep('order',order);dragged=null;render()};
+    return b;
+  }));
+}
+
+function open_(s){
+  cur=s;const x=m(s);
+  $('eName').value=nameOf(s);$('eEmoji').value=x.emoji||'';
+  $('eColor').value=x.color||colors[sounds.indexOf(s)%6];$('eCat').value=x.cat||'';
+  $('eKey').value=keyOf(s,sounds.indexOf(s));$('eVol').value=x.vol??1;$('eLoop').checked=!!x.loop;
+  $('eDel').hidden=s.uid.startsWith('b:');$('dlg').returnValue='';$('dlg').showModal();
+}
+$('eKey').onkeydown=e=>{
+  if(e.key==='Tab'||e.key==='Escape')return;
+  e.preventDefault();
+  if(e.key==='Delete'||e.key==='Backspace')e.target.value='';
+  else if(e.key.length===1)e.target.value=e.key.toLowerCase();
+};
+$('dlg').onclose=()=>{
+  const r=$('dlg').returnValue;
+  if(r==='ok'){
+    const key=$('eKey').value;
+    if(key)sounds.forEach((s,i)=>{if(s!==cur&&keyOf(s,i)===key)m(s).key=''});
+    meta[cur.uid]={name:$('eName').value,emoji:$('eEmoji').value,color:$('eColor').value,
+      cat:$('eCat').value.trim(),key,vol:+$('eVol').value,loop:$('eLoop').checked};
+  }else if(r==='del'){
+    stop();if(cur.id)store().delete(cur.id);
+    sounds=sounds.filter(s=>s!==cur);delete meta[cur.uid];saveYT();
+  }else if(r==='up'){
+    const i=sounds.indexOf(cur);if(i>0)[sounds[i-1],sounds[i]]=[sounds[i],sounds[i-1]];
+    order=sounds.map(x=>x.uid);keep('order',order);
+  }else return;
+  keep('meta',meta);render();
+};
+
+$('edit').onclick=()=>{editing=!editing;stop();$('edit').textContent=editing?'Fertig':'Bearbeiten';
+  $('edit').setAttribute('aria-pressed',editing);say(editing?'Tippe einen Sound zum Anpassen an.':'');render()};
+$('q').oninput=$('cat').onchange=render;
+$('rnd').onclick=()=>{const v=visible();if(v.length){stop();play(v[Math.random()*v.length|0])}};
+$('exp').onclick=()=>{
+  const list=sounds.filter(s=>s.v).map(s=>({v:s.v,name:s.name,from:s.from,len:s.len,uid:s.uid,meta:m(s)}));
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(list)],{type:'application/json'}));
+  a.download='meine-sounds.json';a.click();
+};
+$('imp').onchange=async e=>{
+  try{
+    let n=0;
+    for(const x of JSON.parse(await e.target.files[0].text())){
+      if(!/^[\w-]{11}$/.test(x.v))continue;
+      const uid=String(x.uid||'y:'+x.v+':'+x.from);
+      if(!uid.startsWith('y:')||sounds.some(s=>s.uid===uid))continue;
+      sounds.push({v:x.v,name:String(x.name),from:+x.from||0,len:+x.len||0,uid});
+      meta[uid]={...x.meta,key:''};n++;
+    }
+    loadYT();saveYT();keep('meta',meta);render();say(n+' Sounds importiert.');
+  }catch(err){say('Diese Datei ist keine gültige Sound-Liste.')}
+  e.target.value='';
+};
+const store=()=>db?db.transaction('s','readwrite').objectStore('s'):{delete(){},add(){return{}}};
+const own=(id,name,blob)=>sounds.push({id,name,uid:'f:'+(id??Math.random()),url:URL.createObjectURL(blob)});
+
+$('add').onchange=e=>{
+  [...e.target.files].forEach(f=>{
+    const name=f.name.replace(/\.[^.]+$/,''), r=store().add({name,blob:f});
+    if(!db){own(null,name,f);render();return}
+    r.onsuccess=()=>{own(r.result,name,f);render()};
+    r.onerror=()=>say('Speichern hat nicht geklappt.');
+  });e.target.value='';
+};
+$('find').onclick=async()=>{
+  if(!HTMLMediaElement.prototype.setSinkId)return say('Die Geräteauswahl geht nur in Chrome oder Edge.');
+  try{
+    (await navigator.mediaDevices.getUserMedia({audio:true})).getTracks().forEach(t=>t.stop());
+    const list=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audiooutput');
+    for(const sel of [$('out'),$('mon')]){
+      sel.length=1;list.forEach(d=>sel.add(new Option(d.label,d.deviceId)));
+    }
+    const c=list.find(d=>/cable input/i.test(d.label));
+    if(c)$('out').value=c.deviceId;
+    say(c?'CABLE Input ausgewählt. Wähle noch deine Kopfhörer zum Mithören.':'Geräte geladen. Kein „CABLE Input“ gefunden.');
+  }catch(e){say('Bitte erlaube den Mikrofonzugriff, sonst zeigt der Browser die Geräte nicht an.')}
+};
+$('stop').onclick=stop;
+addEventListener('keydown',e=>{
+  if($('dlg').open)return;
+  if(e.key==='Escape')return stop();
+  if(editing||e.repeat||e.ctrlKey||e.altKey||e.metaKey||/INPUT|SELECT/.test(e.target.tagName))return;
+  const hit=sounds.find((s,i)=>keyOf(s,i)===e.key.toLowerCase());
+  if(hit)play(hit);
+});
+
+sounds=builtin.map(([name,sec,fn])=>({name,uid:'b:'+name,url:wav(sec,fn)}));
+sounds.push(...load('yt',[]).map(x=>({...x,uid:x.uid||'y:'+x.v+':'+x.from})));
+saveYT();render();
+let yt,ready=false;
+window.onYouTubeIframeAPIReady=()=>{yt=new YT.Player('player',{width:320,height:200,playerVars:{playsinline:1},events:{
+  onReady:()=>ready=true,
+  onStateChange:e=>{if(e.data===0){if(loop)yt.loadVideoById(loop);else unmark()}},
+  onError:()=>say('Dieses Video lässt sich nicht einbetten. Nimm einen anderen Upload.')}})};
+let asked=false;
+function loadYT(){if(asked)return;asked=true;document.head.append(Object.assign(document.createElement('script'),{src:'https://www.youtube.com/iframe_api'}))}
+if(sounds.some(x=>x.v))loadYT();
+
+$('yt').onsubmit=e=>{
+  e.preventDefault();
+  const x=$('url').value.match(/(?:v=|youtu\.be\/|shorts\/|embed\/)([\w-]{11})/);
+  if(!x)return say('Das ist kein gültiger YouTube-Link.');
+  sounds.push({v:x[1],name:$('name').value,from:+$('from').value||0,len:+$('len').value||0,uid:'y:'+x[1]+':'+Date.now()});
+  loadYT();saveYT();render();e.target.reset();
+};
+try{
+  const q=indexedDB.open('soundboard',1);
+  q.onupgradeneeded=()=>q.result.createObjectStore('s',{keyPath:'id',autoIncrement:true});
+  q.onsuccess=()=>{db=q.result;store().openCursor().onsuccess=e=>{const c=e.target.result;
+    if(c){own(c.value.id,c.value.name,c.value.blob);c.continue()}else render()}};
+}catch(e){say('Eigene Sounds werden in diesem Browser nicht gespeichert.')}
+</script>
+</body>
+</html>
